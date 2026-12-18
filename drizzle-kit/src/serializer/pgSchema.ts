@@ -1,5 +1,5 @@
 import { mapValues, originUUID, snapshotVersion } from '../global';
-import { comparableIndexSql } from './pgIndexSql';
+import { comparableColumn, comparableIndexSql } from './pgIndexSql';
 
 import { any, array, boolean, enum as enumType, literal, number, object, record, string, TypeOf, union } from 'zod';
 
@@ -860,10 +860,11 @@ function comparablePushIndex(idx: Index, table: Table): string {
 	const method = pgCompatibleIndexMethods[idx.method] ?? idx.method;
 	const columns = idx.columns.map((column) => {
 		const { expression, asc, nulls } = column.isExpression ? expressionOrdering(column) : column;
-		return [column.isExpression ? comparableIndexSql(expression, table) : [expression], asc, nulls];
+		return [column.isExpression ? comparableIndexSql(expression, table) : [comparableColumn(expression)], asc, nulls];
 	});
 	const where = idx.where === undefined ? undefined : comparableIndexSql(idx.where, table);
-	return JSON.stringify([columns, idx.isUnique, method, idx.with, where]);
+	const unconditional = Array.isArray(where) && where.length === 1 && where[0] === 'true';
+	return JSON.stringify([columns, idx.isUnique, method, idx.with, unconditional ? undefined : where]);
 }
 
 /**

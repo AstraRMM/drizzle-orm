@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { sql } from 'drizzle-orm';
-import { index, integer, pgSequence, pgTable, text } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, jsonb, pgEnum, pgSequence, pgTable, text, varchar } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { pushSchema } from 'src/api';
 import { expect, test } from 'vitest';
@@ -64,6 +64,52 @@ test('pushSchema replaces only changed index expressions and predicates, then co
 		}
 		await plan.apply();
 		expect((await pushSchema({ events }, db)).statementsToExecute).toStrictEqual([]);
+	} finally {
+		await client.close();
+	}
+});
+
+test('pushSchema distinguishes quoted keywords from constants and accepts PostgreSQL rewrites', async () => {
+	const client = new PGlite();
+	try {
+		await client.exec(`
+			CREATE TYPE state AS ENUM ('open', 'closed');
+			CREATE TABLE items (id integer, "displayName" varchar(100), "true" boolean, state state, payload jsonb);
+			CREATE INDEX by_display ON items ("displayName" DESC);
+			CREATE INDEX by_fold ON items (lower("displayName")) WHERE "displayName" != 'closed';
+			CREATE INDEX by_state ON items (id) WHERE state = 'open';
+			CREATE INDEX by_flag ON items (id) WHERE "true";
+			CREATE INDEX by_event ON items (coalesce(payload->>'event', '') desc);
+			CREATE INDEX by_sequence ON items (coalesce(
+				CASE WHEN jsonb_typeof(payload->'sequence') = 'number'
+				THEN ((payload->>'sequence')::numeric)::bigint ELSE 0 END, 0) DESC);
+			CREATE INDEX by_long_key ON items (md5(replace(lower("displayName"), chr(92), repeat(chr(92), 2))));
+		`);
+		const state = pgEnum('state', ['open', 'closed']);
+		const items = pgTable('items', {
+			id: integer('id'),
+			display: varchar('displayName', { length: 100 }),
+			flag: boolean('true'),
+			state: state('state'),
+			payload: jsonb('payload'),
+		}, (t) => [
+			index('by_display').on(sql`${t.display} desc`),
+			index('by_fold').on(sql`lower(${t.display})`).where(sql`${t.display} != 'closed'`),
+			index('by_state').on(t.id).where(sql`${t.state} = 'open'`),
+			index('by_flag').on(t.id).where(sql`true`),
+			index('by_event').on(sql`coalesce(${t.payload}->>'event', '') desc`),
+			index('by_sequence').on(sql`coalesce((case when jsonb_typeof(${t.payload}->'sequence') = 'number'
+				then ((${t.payload}->>'sequence')::numeric)::bigint else 0 end), 0) desc`),
+			index('by_long_key').on(sql`md5(replace(lower(${t.display}), chr(92), repeat(chr(92), 2)))`),
+		]);
+		const db = drizzle(client) as any;
+		const plan = await pushSchema({ items, state }, db);
+		expect(plan.statementsToExecute).toEqual([
+			'DROP INDEX "by_flag";',
+			'CREATE INDEX "by_flag" ON "items" USING btree ("id") WHERE true;',
+		]);
+		await plan.apply();
+		expect((await pushSchema({ items, state }, db)).statementsToExecute).toStrictEqual([]);
 	} finally {
 		await client.close();
 	}
