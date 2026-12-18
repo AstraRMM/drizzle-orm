@@ -5,7 +5,7 @@ import cpy from 'cpy';
 async function updateAndCopyPackageJson() {
 	const pkg = await fs.readJSON('package.json');
 
-	const entries = await glob('src/**/*.ts');
+	const entries = (await glob('src/**/*.ts')).sort();
 
 	pkg.exports = entries.reduce<
 		Record<string, {
