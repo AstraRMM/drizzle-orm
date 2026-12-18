@@ -27,6 +27,34 @@ function unwrap(tokens: string[]): string[] {
 	return tokens;
 }
 
+function caseArms(tokens: string[]) {
+	return split(tokens.slice(1, -1), 'when').map((part) => {
+		const [condition, result] = split(part, 'then');
+		return { condition, values: result ? split(result, 'else') : [] };
+	});
+}
+
+function hasBigintResult(input: string[]): boolean {
+	const tokens = unwrap(input);
+	if (tokens[0] === 'case' && tokens[tokens.length - 1] === 'end') {
+		return caseArms(tokens).some(({ values }) => values.some(hasBigintResult));
+	}
+	if (tokens[tokens.length - 2] !== '::' || tokens[tokens.length - 1] !== 'bigint') return false;
+	const operand = tokens.slice(0, -2);
+	const bare = unwrap(operand);
+	return bare.length === 1 ? !/^\d+$/.test(bare[0]) : bare.length < operand.length;
+}
+
+function columnLiteral(values: string[], column: string, table: Table): string[] {
+	if (!values[0]?.startsWith("'") || values[1] !== '::') return values;
+	const declared = table.columns[unquote(column)];
+	if (!declared?.typeSchema || declared.type !== unquote(values[values.length - 1])) return values;
+	if (values.length === 3 || (values.length === 5 && values[3] === '.' && declared.typeSchema === unquote(values[2]))) {
+		return [values[0]];
+	}
+	return values;
+}
+
 function comparableGroup(input: string[], table: Table): unknown {
 	const compare = (part: string[]) => comparableGroup(part, table);
 	const tokens = unwrap(input);
@@ -35,25 +63,31 @@ function comparableGroup(input: string[], table: Table): unknown {
 		if (groups.length > 1) return [operator, groups.map(compare)];
 	}
 
-	const compareAlternative = (part: string[]) => {
-		if (part.length === 5 && part[0] === '(' && /^\d+$/.test(part[1]) && part.slice(2).join('') === ')::bigint') {
-			const otherBigint = tokens.some((v, i) => v === 'bigint' && tokens[i - 1] === '::' && !/^\d+$/.test(tokens[i - 3]));
-			if (otherBigint) return [part[1]];
+	const compareAlternative = (part: string[], bigint: boolean) => {
+		if (
+			bigint && part.length === 5 && part[0] === '(' && /^\d+$/.test(part[1]) && part.slice(2).join('') === ')::bigint'
+		) {
+			return [part[1]];
 		}
 		return compare(part);
 	};
 
 	if (tokens[0] === 'case' && tokens[tokens.length - 1] === 'end') {
-		const parts = split(tokens.slice(1, -1), 'when');
-		return ['case', parts.map((part) => {
-			const [condition, result] = split(part, 'then');
-			return [compare(condition), result && split(result, 'else').map(compareAlternative)];
-		})];
+		const arms = caseArms(tokens);
+		const bigint = arms.some(({ values }) => values.some(hasBigintResult));
+		return [
+			'case',
+			arms.map(({ condition, values }) => [
+				compare(condition),
+				values.map((part) => compareAlternative(part, bigint)),
+			]),
+		];
 	}
 
 	if (tokens[1] === '(' && tokens[tokens.length - 1] === ')' && unwrap(tokens.slice(1)).length < tokens.length - 1) {
 		const args = split(tokens.slice(2, -1), ',');
-		return [tokens[0], args.map(tokens[0] === 'coalesce' ? compareAlternative : compare)];
+		const bigint = tokens[0] === 'coalesce' && args.some(hasBigintResult);
+		return [tokens[0], args.map((part) => compareAlternative(part, bigint))];
 	}
 
 	const [column, op, quantifier, open, array, bracket] = tokens;
@@ -62,20 +96,23 @@ function comparableGroup(input: string[], table: Table): unknown {
 		&& open === '(' && array === 'array' && bracket === '['
 		&& tokens[tokens.length - 2] === ']' && tokens[tokens.length - 1] === ')'
 	) {
-		const values = tokens.slice(6, -2);
-		if (values.every((v, i) => i % 2 === 0 ? v.startsWith("'") : v === ',')) {
-			return [column, ...op === '=' ? [] : ['not'], 'in', '(', ...values, ')'];
+		const values = split(tokens.slice(6, -2), ',').map((part) => columnLiteral(part, column, table));
+		if (values.every((part) => part.length === 1 && part[0].startsWith("'"))) {
+			return [column, op === '=' ? 'in' : 'not in', values];
+		}
+	}
+	if ((op === 'in' || (op === 'not' && quantifier === 'in')) && tokens[tokens.length - 1] === ')') {
+		const list = tokens.slice(op === 'in' ? 2 : 3);
+		if (unwrap(list).length < list.length) {
+			const values = split(list.slice(1, -1), ',').map((part) => columnLiteral(part, column, table));
+			return [column, op === 'in' ? 'in' : 'not in', values];
 		}
 	}
 	for (const operator of ['=', '<>', '>=', '<=', '<', '>']) {
 		const parts = split(tokens, operator);
 		if (parts.length !== 2) continue;
 		const [lhs, rhs] = parts.map(unwrap);
-		if (lhs.length === 1 && rhs.length === 3 && rhs[0].startsWith("'") && rhs[1] === '::') {
-			const type = table.columns[unquote(lhs[0])]?.type;
-			if (type === unquote(rhs[2])) return [operator, compare(lhs), [rhs[0]]];
-		}
-		return [operator, compare(lhs), compare(rhs)];
+		return [operator, compare(lhs), compare(lhs.length === 1 ? columnLiteral(rhs, lhs[0], table) : rhs)];
 	}
 
 	if (tokens[tokens.length - 2] === '::') {
@@ -86,7 +123,7 @@ function comparableGroup(input: string[], table: Table): unknown {
 			const columnType = table.columns[unquote(bare[0])]?.type;
 			if (columnType && /^(?:varchar|character varying)(?:\(\d+\))?$/.test(columnType)) return bare;
 		}
-		if (bare.length !== operand.length) return ['cast', compare(bare), type];
+		if (bare.length === 1 || bare.length !== operand.length) return ['cast', compare(bare), type];
 	}
 	return tokens;
 }

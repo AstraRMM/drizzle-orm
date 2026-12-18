@@ -1,6 +1,17 @@
 import { PGlite } from '@electric-sql/pglite';
 import { sql } from 'drizzle-orm';
-import { boolean, index, integer, jsonb, pgEnum, pgSequence, pgTable, text, varchar } from 'drizzle-orm/pg-core';
+import {
+	boolean,
+	index,
+	integer,
+	jsonb,
+	pgEnum,
+	pgSchema,
+	pgSequence,
+	pgTable,
+	text,
+	varchar,
+} from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { pushSchema } from 'src/api';
 import { expect, test } from 'vitest';
@@ -110,6 +121,35 @@ test('pushSchema distinguishes quoted keywords from constants and accepts Postgr
 		]);
 		await plan.apply();
 		expect((await pushSchema({ items, state }, db)).statementsToExecute).toStrictEqual([]);
+	} finally {
+		await client.close();
+	}
+});
+
+test('pushSchema matches qualified enum labels and preserves CASE result types independently of conditions', async () => {
+	const client = new PGlite();
+	try {
+		await client.exec(`
+			CREATE SCHEMA app;
+			CREATE TYPE app.state AS ENUM ('open', 'closed', 'archived');
+			CREATE TABLE app.tasks (id integer, state app.state);
+			CREATE INDEX by_open ON app.tasks (id) WHERE state = 'open';
+			CREATE INDEX by_active ON app.tasks (id) WHERE state IN ('open', 'closed');
+			CREATE INDEX by_score ON app.tasks ((CASE WHEN id::bigint > 0 THEN 1::bigint ELSE 0::bigint END));
+		`);
+		const app = pgSchema('app');
+		const state = app.enum('state', ['open', 'closed', 'archived']);
+		const tasks = app.table('tasks', { id: integer('id'), state: state('state') }, (t) => [
+			index('by_open').on(t.id).where(sql`${t.state} = 'open'`),
+			index('by_active').on(t.id).where(sql`${t.state} in ('open', 'closed')`),
+			index('by_score').on(sql`(case when ${t.id}::bigint > 0 then 1 else 0 end)`),
+		]);
+		const db = drizzle(client) as any;
+		const plan = await pushSchema({ app, state, tasks }, db, ['app']);
+		expect(plan.statementsToExecute).toHaveLength(2);
+		expect(plan.statementsToExecute[0]).toBe('DROP INDEX "app"."by_score";');
+		await plan.apply();
+		expect((await pushSchema({ app, state, tasks }, db, ['app'])).statementsToExecute).toStrictEqual([]);
 	} finally {
 		await client.close();
 	}
