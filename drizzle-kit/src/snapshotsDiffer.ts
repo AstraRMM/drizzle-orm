@@ -1973,9 +1973,7 @@ export const applyPgSnapshotsDiff = async (
 	}
 	for (const it of jsonDropIndexesForAllAlteredTables) {
 		const idx = action === 'push' ? PgSquasher.unsquashIdxPush(it.data) : PgSquasher.unsquashIdx(it.data);
-		// The push format leaves out WHERE, so read it from the full previous schema.
-		const where = idx.where ?? prevFull.tables[`${it.schema || 'public'}.${it.tableName}`]?.indexes[idx.name]?.where;
-		if (!idx.isUnique || where || idx.columns.some((column) => column.isExpression)) continue;
+		if (!idx.isUnique || idx.where || idx.columns.some((column) => column.isExpression)) continue;
 		droppedKeys.push({
 			schema: it.schema || 'public',
 			table: it.tableName,

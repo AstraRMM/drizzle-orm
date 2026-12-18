@@ -38,6 +38,7 @@ import {
 import { drizzle } from 'drizzle-orm/pglite';
 import { eq, SQL, sql } from 'drizzle-orm/sql';
 import { pgSuggestions } from 'src/cli/commands/pgPushUtils';
+import { PgSquasher } from 'src/serializer/pgSchema';
 import { diffTestSchemas, diffTestSchemasPush } from 'tests/schemaDiffer';
 import { expect, test } from 'vitest';
 import { DialectSuite, run } from './common';
@@ -665,7 +666,17 @@ const pgSuite: DialectSuite = {
 			schema: '',
 			tableName: 'users',
 			type: 'drop_index',
-			data: 'users_name_id_index;name--false--last,,id--true--last;false;btree;{"fillfactor":"70"}',
+			data: PgSquasher.squashIdxPush({
+				name: 'users_name_id_index',
+				columns: [
+					{ expression: 'name', isExpression: false, asc: false, nulls: 'last' },
+					{ expression: 'id', isExpression: false, asc: true, nulls: 'last' },
+				],
+				isUnique: false,
+				method: 'btree',
+				with: { fillfactor: '70' },
+				concurrently: false,
+			}),
 		});
 
 		expect(sqlStatements.length).toBe(1);
@@ -708,12 +719,12 @@ const pgSuite: DialectSuite = {
 					indx: index('indx').on(t.name.desc()),
 					indx1: index('indx1')
 						.on(t.name.desc())
-						.where(sql`false`),
+						.where(sql`true`),
 					indx2: index('indx2')
 						.on(t.name.op('test'))
 						.where(sql`true`),
 					indx3: index('indx3')
-						.on(sql`lower(id)`)
+						.on(sql`lower(name)`)
 						.where(sql`true`),
 				}),
 			),
