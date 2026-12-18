@@ -1092,6 +1092,24 @@ export function tests() {
 			expect(result).toEqual([{ name: 'John' }]);
 		});
 
+		test('projected subqueries keep the outer column even when the inner table has the same column', async (ctx) => {
+			const { db } = ctx.pg;
+			await db.insert(usersTable).values([{ name: 'John' }, { name: 'Jane' }]);
+			const outer = alias(usersTable, 'outer_user');
+			const inner = alias(usersTable, 'inner_user');
+			const matched = sql<boolean>`exists (select 1 from ${usersTable} as "inner_user"
+				where ${inner.id} = ${outer.id} and ${inner.name} = ${'John'})`;
+			const rows = await db.select({ match: matched, named: matched.as('named') }).from(outer).orderBy(outer.id);
+			expect(rows).toEqual([{ match: true, named: true }, { match: false, named: false }]);
+
+			const source = db.select({ id: usersTable.id }).from(usersTable).as('source');
+			const projected = await db.select({
+				match: sql<boolean>`exists (select 1 from ${usersTable} where ${usersTable.id} = ${source.id}
+					and ${usersTable.name} = ${'John'})`,
+			}).from(source).orderBy(source.id);
+			expect(projected).toEqual([{ match: true }, { match: false }]);
+		});
+
 		test('select with group by as sql', async (ctx) => {
 			const { db } = ctx.pg;
 

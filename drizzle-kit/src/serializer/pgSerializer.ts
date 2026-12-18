@@ -2197,7 +2197,7 @@ ORDER BY ns.nspname, cls.relname, a.attnum;`,
         i.indisunique as is_unique,
         am.amname as method,
         ic.reloptions as with,
-        coalesce(a.attname, pg_get_indexdef(i.indexrelid, k.i, false)) AS column_name,
+        coalesce(a.attname::text, pg_get_indexdef(i.indexrelid, k.i, false)) AS column_name,
         -- Per key column: attnum 0 (no pg_attribute row) is an expression.
         CASE WHEN a.attname IS NULL THEN 1 ELSE 0 END AS is_expression,
         i.indoption[k.i-1] & 1 = 1 AS descending,

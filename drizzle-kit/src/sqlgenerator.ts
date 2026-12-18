@@ -3633,9 +3633,11 @@ class PgDropIndexConvertor extends Convertor {
 		return statement.type === 'drop_index' && dialect === 'postgresql';
 	}
 
-	convert(statement: JsonDropIndexStatement): string {
+	convert(statement: JsonDropIndexStatement, _schema?: unknown, action?: 'push'): string {
 		const { schema } = statement;
-		const { name } = PgSquasher.unsquashIdx(statement.data);
+		const { name } = action === 'push'
+			? PgSquasher.unsquashIdxPush(statement.data)
+			: PgSquasher.unsquashIdx(statement.data);
 
 		const indexNameWithSchema = schema ? `"${schema}"."${name}"` : `"${name}"`;
 

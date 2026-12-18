@@ -197,17 +197,6 @@ export class PgDialect {
 		return sql`${withSql}update ${tableSql} set ${setSql}${fromSql}${joinsSql}${whereSql}${returningSql}`;
 	}
 
-	/**
-	 * Builds selection SQL with provided fields/expressions
-	 *
-	 * Examples:
-	 *
-	 * `select <selection> from`
-	 *
-	 * `insert ... returning <selection>`
-	 *
-	 * If `isSingleTable` is true, then columns won't be prefixed with table name
-	 */
 	private buildSelection(
 		fields: SelectedFieldsOrdered,
 		{ isSingleTable = false }: { isSingleTable?: boolean } = {},
@@ -221,22 +210,7 @@ export class PgDialect {
 				if (is(field, SQL.Aliased) && field.isSelectionField) {
 					chunk.push(sql.identifier(field.fieldAlias));
 				} else if (is(field, SQL.Aliased) || is(field, SQL)) {
-					const query = is(field, SQL.Aliased) ? field.sql : field;
-
-					if (isSingleTable) {
-						chunk.push(
-							new SQL(
-								query.queryChunks.map((c) => {
-									if (is(c, PgColumn)) {
-										return sql.identifier(this.casing.getColumnCasing(c));
-									}
-									return c;
-								}),
-							),
-						);
-					} else {
-						chunk.push(query);
-					}
+					chunk.push(is(field, SQL.Aliased) ? field.sql : field);
 
 					if (is(field, SQL.Aliased)) {
 						chunk.push(sql` as ${sql.identifier(field.fieldAlias)}`);

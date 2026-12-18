@@ -1,4 +1,5 @@
 import { mapValues, originUUID, snapshotVersion } from '../global';
+import { comparableColumn, comparableIndexSql } from './pgIndexSql';
 
 import { any, array, boolean, enum as enumType, literal, number, object, record, string, TypeOf, union } from 'zod';
 
@@ -596,44 +597,17 @@ export const PgSquasher = {
 		return result;
 	},
 	squashIdxPush: (idx: Index) => {
-		index.parse(idx);
-		return `${idx.name};${
-			idx.columns
-				.map((c) => {
-					// Ordering written inside a raw SQL expression is the column's real ordering.
-					const { asc, nulls } = c.isExpression ? expressionOrdering(c) : c;
-					return `${c.isExpression ? '' : c.expression}--${asc}--${nulls}`;
-				})
-				.join(',,')
-		};${idx.isUnique};${idx.method};${JSON.stringify(idx.with)}`;
-	},
-	unsquashIdxPush: (input: string): Index => {
-		const [name, columnsString, isUnique, method, idxWith] = input.split(';');
-
-		// squashIdxPush joins columns with ',,' and the parts of a column with '--'.
-		const columnString = columnsString.split(',,');
-		const columns: IndexColumnType[] = [];
-
-		for (const column of columnString) {
-			const [expression, asc, nulls] = column.split('--');
-			columns.push({
-				nulls: nulls as IndexColumnType['nulls'],
-				isExpression: expression === '',
-				asc: asc === 'true',
-				expression: expression,
-			});
-		}
-
-		const result: Index = index.parse({
+		const { name, columns, isUnique, method, where, with: options } = index.parse(idx);
+		return JSON.stringify({
 			name,
-			columns: columns,
-			isUnique: isUnique === 'true',
-			concurrently: false,
+			columns: columns.map(({ expression, isExpression, asc, nulls }) => ({ expression, isExpression, asc, nulls })),
+			isUnique,
 			method,
-			with: idxWith === 'undefined' ? undefined : JSON.parse(idxWith),
+			where,
+			with: options,
 		});
-		return result;
 	},
+	unsquashIdxPush: (input: string): Index => index.parse(JSON.parse(input)),
 	squashFK: (fk: ForeignKey) => {
 		return `${fk.name};${fk.tableFrom};${fk.columnsFrom.join(',')};${fk.tableTo};${fk.columnsTo.join(',')};${
 			fk.onUpdate ?? ''
@@ -880,23 +854,17 @@ function expressionOrdering(column: Index['columns'][number]) {
 
 const trailingOrdering = /\s+(asc|desc)(?:\s+nulls\s+(first|last))?\s*$|\s+nulls\s+(first|last)\s*$/i;
 
-/** An index column in a form where raw SQL ordering and bare column references compare equal. */
-function comparablePushIndexColumn(column: Index['columns'][number]) {
-	if (!column.isExpression) return `${column.expression}--${column.asc}--${column.nulls}`;
-	const { expression, asc, nulls } = expressionOrdering(column);
-	// PostgreSQL stores an expression that is only a column reference as that plain column.
-	const bare = /^(?:"([^"]+)"|([a-z_][a-z0-9_$]*))$/.exec(stripWrappingParens(expression));
-	return `${bare ? bare[1] ?? bare[2] : ''}--${asc}--${nulls}`;
-}
-
-// YugabyteDB (YSQL) builds `USING btree` as its lsm access method and `USING gin` as ybgin.
 const pgCompatibleIndexMethods: Record<string, string> = { lsm: 'btree', ybgin: 'gin' };
 
-function comparablePushIndex(idx: Index): string {
+function comparablePushIndex(idx: Index, table: Table): string {
 	const method = pgCompatibleIndexMethods[idx.method] ?? idx.method;
-	return `${idx.columns.map(comparablePushIndexColumn).join(',,')};${idx.isUnique};${method};${
-		JSON.stringify(idx.with)
-	};${idx.where ?? ''}`;
+	const columns = idx.columns.map((column) => {
+		const { expression, asc, nulls } = column.isExpression ? expressionOrdering(column) : column;
+		return [column.isExpression ? comparableIndexSql(expression, table) : [comparableColumn(expression)], asc, nulls];
+	});
+	const where = idx.where === undefined ? undefined : comparableIndexSql(idx.where, table);
+	const unconditional = Array.isArray(where) && where.length === 1 && where[0] === 'true';
+	return JSON.stringify([columns, idx.isUnique, method, idx.with, unconditional ? undefined : where]);
 }
 
 /**
@@ -940,9 +908,7 @@ export function normalizePgPushSchema<T extends PgSchema>(
 				indexes: mapEntries(table.indexes, (idx, name) => {
 					const dbIndex = dbTable.indexes[name];
 					if (!dbIndex) return idx;
-					// The WHERE clause is not compared by push (see squashIdxPush); keep it out here too.
-					const same = comparablePushIndex({ ...idx, where: undefined })
-						=== comparablePushIndex({ ...dbIndex, where: undefined });
+					const same = comparablePushIndex(idx, table) === comparablePushIndex(dbIndex, dbTable);
 					return same ? { ...dbIndex, concurrently: idx.concurrently } : idx;
 				}),
 			};
