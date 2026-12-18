@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { sql } from 'drizzle-orm';
 import {
 	boolean,
+	date,
 	index,
 	integer,
 	jsonb,
@@ -132,14 +133,16 @@ test('pushSchema matches qualified enum labels and preserves CASE result types i
 		await client.exec(`
 			CREATE SCHEMA app;
 			CREATE TYPE app.state AS ENUM ('open', 'closed', 'archived');
-			CREATE TABLE app.tasks (id integer, state app.state);
+			CREATE TABLE app.tasks (id integer, state app.state, day date);
+			CREATE INDEX by_day ON app.tasks (id) WHERE day >= '2026-01-01';
 			CREATE INDEX by_open ON app.tasks (id) WHERE state = 'open';
 			CREATE INDEX by_active ON app.tasks (id) WHERE state IN ('open', 'closed');
 			CREATE INDEX by_score ON app.tasks ((CASE WHEN id::bigint > 0 THEN 1::bigint ELSE 0::bigint END));
 		`);
 		const app = pgSchema('app');
 		const state = app.enum('state', ['open', 'closed', 'archived']);
-		const tasks = app.table('tasks', { id: integer('id'), state: state('state') }, (t) => [
+		const tasks = app.table('tasks', { id: integer('id'), state: state('state'), day: date('day') }, (t) => [
+			index('by_day').on(t.id).where(sql`${t.day} >= '2026-01-01'`),
 			index('by_open').on(t.id).where(sql`${t.state} = 'open'`),
 			index('by_active').on(t.id).where(sql`${t.state} in ('open', 'closed')`),
 			index('by_score').on(sql`(case when ${t.id}::bigint > 0 then 1 else 0 end)`),

@@ -48,7 +48,7 @@ function hasBigintResult(input: string[]): boolean {
 function columnLiteral(values: string[], column: string, table: Table): string[] {
 	if (!values[0]?.startsWith("'") || values[1] !== '::') return values;
 	const declared = table.columns[unquote(column)];
-	if (!declared?.typeSchema || declared.type !== unquote(values[values.length - 1])) return values;
+	if (!declared || declared.type !== unquote(values[values.length - 1])) return values;
 	if (values.length === 3 || (values.length === 5 && values[3] === '.' && declared.typeSchema === unquote(values[2]))) {
 		return [values[0]];
 	}
